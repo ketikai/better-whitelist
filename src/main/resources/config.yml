@@ -26,7 +26,8 @@ command:
     # 支持正则表达式
     whitelist:
     - papi parse me (%[a-zA-Z0-9:_\-]+%)
-    rejection: [ ]
+    rejection:
+    - 'tellraw @a[name=%player_name%] {"text": "&c你没有权限执行此命令！"}'
 
   - worlds:
     - .*
