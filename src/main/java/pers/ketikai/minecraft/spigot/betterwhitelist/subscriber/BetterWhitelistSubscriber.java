@@ -20,11 +20,14 @@ package pers.ketikai.minecraft.spigot.betterwhitelist.subscriber;
 
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import me.clip.placeholderapi.PlaceholderAPI;
 import net.minecraft.server.v1_12_R1.EntityPlayer;
 import net.minecraft.server.v1_12_R1.IChatBaseComponent;
+import net.minecraft.server.v1_12_R1.MinecraftServer;
 import net.minecraft.server.v1_12_R1.NetworkManager;
 import net.minecraft.server.v1_12_R1.Packet;
 import net.minecraft.server.v1_12_R1.PacketPlayInAbilities;
@@ -59,7 +62,9 @@ import net.minecraft.server.v1_12_R1.PacketPlayInVehicleMove;
 import net.minecraft.server.v1_12_R1.PacketPlayInWindowClick;
 import net.minecraft.server.v1_12_R1.PacketPlayOutPosition;
 import net.minecraft.server.v1_12_R1.PlayerConnection;
+import net.minecraft.server.v1_12_R1.PlayerConnectionUtils;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.craftbukkit.v1_12_R1.entity.CraftPlayer;
@@ -70,6 +75,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.scheduler.BukkitTask;
 import org.spigotmc.SpigotConfig;
 import pers.ketikai.minecraft.spigot.betterwhitelist.configuration.BetterWhitelistConfiguration;
 import pers.ketikai.minecraft.spigot.betterwhitelist.configuration.BetterWhitelistConfiguration.CommandConfiguration;
@@ -80,11 +87,10 @@ import team.idealstate.sugar.next.context.ContextHolder;
 import team.idealstate.sugar.next.context.annotation.component.Subscriber;
 import team.idealstate.sugar.next.context.annotation.feature.Autowired;
 import team.idealstate.sugar.next.context.aware.ContextHolderAware;
-import team.idealstate.sugar.next.context.lifecycle.Initializable;
 import team.idealstate.sugar.validate.annotation.NotNull;
 
 @Subscriber
-public class BetterWhitelistSubscriber implements Listener, ContextHolderAware, Initializable, ConfigurationHolder {
+public class BetterWhitelistSubscriber implements Listener, ContextHolderAware, ConfigurationHolder {
 
     private volatile Plugin plugin;
 
@@ -101,53 +107,88 @@ public class BetterWhitelistSubscriber implements Listener, ContextHolderAware, 
         this.configuration.set(configuration);
     }
 
-    @Override
-    public void initialize() {
-        AtomicReference<BetterWhitelistConfiguration> configuration = this.configuration;
-        Bukkit.getScheduler()
-                .runTaskTimer(
-                        plugin,
-                        () -> {
-                            BetterWhitelistConfiguration config = configuration.get();
-                            if (config == null) {
-                                return;
-                            }
-                            BetterWhitelistConfiguration.OperatorConfiguration operator = config.getOperator();
-                            Set<String> whitelist = operator.getWhitelist();
-                            List<String> rejection = operator.getRejection();
-                            ConsoleCommandSender consoleSender = Bukkit.getConsoleSender();
-                            for (Player player : Bukkit.getOnlinePlayers()) {
-                                try {
-                                    if (!player.isOp()) {
-                                        continue;
-                                    }
-                                    if (whitelist.contains(player.getName())) {
-                                        continue;
-                                    }
-                                    player.setOp(false);
-                                    player.setGameMode(Bukkit.getDefaultGameMode());
-                                    for (String cmd : rejection) {
-                                        try {
-                                            Bukkit.dispatchCommand(
-                                                    consoleSender, PlaceholderAPI.setPlaceholders(player, cmd));
-                                        } catch (Throwable e) {
-                                            Log.error(e);
-                                        }
-                                    }
-                                } catch (Throwable e) {
-                                    Log.error(e);
-                                }
-                            }
-                        },
-                        1L,
-                        1L);
-    }
-
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void on(PlayerJoinEvent event) {
         EntityPlayer handle = ((CraftPlayer) event.getPlayer()).getHandle();
         PlayerConnection connection = handle.playerConnection;
         handle.playerConnection = new BetterWhitelistPlayerConnection(connection, this);
+        BukkitScheduler scheduler = Bukkit.getScheduler();
+        AtomicReference<Integer> taskId = new AtomicReference<>(null);
+        BukkitTask task = scheduler.runTaskTimerAsynchronously(
+                plugin, new OperatorChecker(handle.getUniqueID(), configuration, taskId), 1L, 1L);
+        taskId.set(task.getTaskId());
+    }
+
+    private static final class OperatorChecker implements Runnable {
+
+        private final UUID uniqueID;
+        private final AtomicReference<BetterWhitelistConfiguration> configuration;
+        private final AtomicReference<Integer> taskId;
+        private final AtomicBoolean exists = new AtomicBoolean(false);
+
+        private OperatorChecker(
+                UUID uniqueID,
+                AtomicReference<BetterWhitelistConfiguration> configuration,
+                AtomicReference<Integer> taskId) {
+            this.uniqueID = uniqueID;
+            this.configuration = configuration;
+            this.taskId = taskId;
+        }
+
+        @Override
+        public void run() {
+            CraftPlayer craftPlayer = (CraftPlayer) Bukkit.getPlayer(uniqueID);
+            if (craftPlayer == null) {
+                Integer taskId = this.taskId.get();
+                if (taskId != null) {
+                    Bukkit.getScheduler().cancelTask(taskId);
+                }
+                return;
+            }
+            if (exists.getAndSet(true)) {
+                return;
+            }
+            EntityPlayer handle = craftPlayer.getHandle();
+            MinecraftServer server = handle.server;
+            server.postToMainThread(() -> {
+                try {
+                    Player player = Bukkit.getPlayer(uniqueID);
+                    if (player == null) {
+                        return;
+                    }
+                    BetterWhitelistConfiguration config = configuration.get();
+                    if (config == null) {
+                        return;
+                    }
+                    BetterWhitelistConfiguration.OperatorConfiguration operator = config.getOperator();
+                    Set<String> whitelist = operator.getWhitelist();
+                    List<String> rejection = operator.getRejection();
+                    ConsoleCommandSender consoleSender = Bukkit.getConsoleSender();
+                    GameMode defaultGameMode = Bukkit.getDefaultGameMode();
+                    if (!player.isOp()) {
+                        return;
+                    }
+                    if (whitelist.contains(player.getName())) {
+                        return;
+                    }
+                    player.setOp(false);
+                    if (!GameMode.CREATIVE.equals(defaultGameMode) && GameMode.CREATIVE.equals(player.getGameMode())) {
+                        player.setGameMode(defaultGameMode);
+                    }
+                    for (String cmd : rejection) {
+                        try {
+                            Bukkit.dispatchCommand(consoleSender, PlaceholderAPI.setPlaceholders(player, cmd));
+                        } catch (Throwable e) {
+                            Log.error(e);
+                        }
+                    }
+                } catch (Throwable e) {
+                    Log.error(e);
+                } finally {
+                    exists.set(false);
+                }
+            });
+        }
     }
 
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
@@ -366,10 +407,13 @@ public class BetterWhitelistSubscriber implements Listener, ContextHolderAware, 
 
         @Override
         public void a(PacketPlayInChat packetplayinchat) {
-            String text = packetplayinchat.a();
-            if (text.startsWith("/") && text.length() > 1) {
-                if (!subscriber.onCommand(getPlayer(), text.substring(1))) {
-                    return;
+            if (!this.player.server.isStopped()) {
+                String text = packetplayinchat.a();
+                if (text.startsWith("/") && text.length() > 1) {
+                    PlayerConnectionUtils.ensureMainThread(packetplayinchat, this, this.player.x());
+                    if (!subscriber.onCommand(getPlayer(), text.substring(1))) {
+                        return;
+                    }
                 }
             }
             delegate.a(packetplayinchat);
