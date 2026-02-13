@@ -1,0 +1,14 @@
+# noinspection YAMLSchemaValidation
+name: better-whitelist
+version: '${version}'
+main: pers.ketikai.minecraft.spigot.betterwhitelist.BetterWhitelist
+load: STARTUP
+authors:
+- ketikai
+depend:
+- minecraft-next
+- PlaceholderAPI
+commands:
+  better-whitelist:
+    aliases:
+    - b-white

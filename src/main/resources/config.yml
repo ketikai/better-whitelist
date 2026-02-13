@@ -1,0 +1,35 @@
+# 管理员相关
+operator:
+  # 白名单
+  whitelist:
+  - test
+  # 拒绝策略
+  # 命令
+  # 支持 PAPI 变量
+  rejection:
+  - kick %player_name% 请勿使用第三方客户端登录！
+
+# 命令相关
+command:
+  # 严格模式
+  # 开启意味着管理员也需要通过白名单的筛选
+  strict: true
+  # 规则集
+  # 没有定义任何规则集时将禁用所有世界的所有命令
+  # 优先匹配世界，首次匹配成功后将不再继续向下匹配其它规则集
+  rulesets:
+  - # 目标世界
+    # 支持正则表达式
+    worlds:
+    - ^world$
+    # 白名单
+    # 支持正则表达式
+    whitelist:
+    - papi parse me (%[a-zA-Z0-9:_\-]+%)
+    rejection: [ ]
+
+  - worlds:
+    - .*
+    whitelist:
+    - .*
+    rejection: [ ]
